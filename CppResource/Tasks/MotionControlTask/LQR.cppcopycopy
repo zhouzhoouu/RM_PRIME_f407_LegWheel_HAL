@@ -1,0 +1,104 @@
+#include "LQR.h"
+#include "INS_Device.h"
+#include "VMC.h"
+#include "DBus.h"
+#include "WheelControl.h"
+#include "arm_math.h"
+
+using namespace VMC;
+using namespace WheelControl;
+using namespace Device;
+namespace LQR{
+
+    constexpr float N_Leave = 20.f;
+
+    float AngMod_RAD(float angle){
+        while (angle > PI) angle -= 2*PI;
+        while (angle < -PI) angle += 2*PI;
+        return angle;
+    }
+
+    auto& hINS = INS_Device::getInstance();
+    auto& hDus = DBus::getInstance();
+    state CurretState {};
+
+    state GetState(){
+        return CurretState;
+    }
+
+    void flash_state(){
+
+        float theta_rod = GetVMC_theta();
+        float dtheta_rod = GetVMC_omega();
+
+        CurretState.theta = AngMod_RAD(theta_rod + hINS.getAngle().pitch + 0.2f);
+        CurretState.dtheta = AngMod_RAD(dtheta_rod + hINS.getOmiga().pitch);
+        CurretState.psi = -hINS.getAngle().pitch;
+        CurretState.dpsi = -hINS.getOmiga().pitch;
+
+        CurretState.dphi = -GetComWheelOmega();
+        CurretState.phi = -GetComRad();
+
+        CurretState.M_body = GetM();
+        CurretState.M_wheel = GetComTor();
+
+        CurretState.t = HAL_GetTick();
+    }
+
+    void Loop(uint8_t s1, uint8_t s2){
+
+        float tor_diff = 0.f;
+
+        if(GetN() < N_Leave){
+            SetRadZero();
+        } else{
+            AddComRad(hDus.getState()->ch[3] * 0.05f * 0.001f);
+            tor_diff = hDus.getState()->ch[2] * 0.007f;
+        }
+
+
+        flash_state();
+
+        float tor_wheel = 0;
+        tor_wheel += CurretState.phi * -.3f;0.f;
+        tor_wheel += CurretState.dphi * -.07f;0.f;
+        tor_wheel += CurretState.theta * 10.45f;6.812f;
+        tor_wheel += CurretState.dtheta * 0.8916f;0.842f;
+        tor_wheel += CurretState.psi * -0.1291f;
+        tor_wheel += CurretState.dpsi * -0.1089f;
+
+//        tor_wheel += (hDus.getState()->ch[0])*0.005f;
+
+        if(GetN() < N_Leave){
+            tor_wheel = 0.f;
+        }
+
+
+        float tor_rod = 0.f;
+        tor_rod += CurretState.phi * 0.f;-0.6683f;
+        tor_rod += CurretState.dphi * 0.f;-0.06683f;
+        tor_rod += CurretState.theta * 0;2.f;
+        tor_rod += CurretState.dtheta * 0;0.4303f;0.2f;//16.98f
+
+        if(GetN() > N_Leave){
+
+            tor_rod += CurretState.psi * 5.f;0.2592f;2.f;
+            tor_rod += CurretState.dpsi * .2f;0.2016f;.1f;
+        }
+
+        if(s1 == 3 && s2 ==3){
+            SetM(-tor_rod);
+            SetTor(-tor_wheel, tor_diff);
+        } else{
+            SetM(0);
+            SetTor(0, 0);
+        }
+//        SetM(hDus.getState()->ch[0]*0.005f);
+//        SetTor((hDus.getState()->ch[1])*0.005f, 0);
+
+
+        VMCloop(s1 == 3);
+        WheelControlLoop(s2 == 3);
+    }
+
+}
